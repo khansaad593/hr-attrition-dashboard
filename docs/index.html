@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HR Attrition Dashboard</title>
+<style>
+:root{--page:#f9f9f9;--surface:#fff;--ink:#191919;--muted:#666;--line:#e4e4e4;--bar:#257de0;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--page:#0b0b0b;--surface:#191919;--ink:#efefef;--muted:#9c9c9c;--line:#333;--bar:#338ced}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:1080px;margin:auto;padding:32px 20px}
+h1{margin:0;font-size:28px;line-height:1.2}h2{font-size:16px;margin:0 0 12px}
+p{margin:6px 0 0;color:var(--muted)}
+.filters{display:flex;gap:16px;flex-wrap:wrap;margin:24px 0 16px}
+label{font-size:14px;color:var(--muted);display:grid;gap:4px}
+select{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:7px 10px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.tile,.card{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:16px}
+.tile span{font-size:14px;color:var(--muted)}.tile strong{display:block;font-size:30px;line-height:1.3}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,430px),1fr));gap:12px;margin-top:12px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{font-weight:400;text-align:left;color:var(--muted);padding:4px 8px 4px 0;white-space:nowrap}
+td{padding:5px 0}td.n{text-align:right;color:var(--muted);width:72px;font-variant-numeric:tabular-nums}
+.track{display:flex;align-items:center;gap:8px}.bar{height:16px;border-radius:0 4px 4px 0;background:var(--bar);min-width:2px}
+footer{margin-top:20px;font-size:14px;color:var(--muted)}a{color:inherit}
+@media(max-width:480px){tbody th{white-space:normal}}
+</style>
+</head>
+<body>
+<main>
+<h1>Who is leaving, and where?</h1>
+<p>Attrition across 1,470 employees in IBM's fictional HR sample data.</p>
+<div class="filters">
+<label>Department<select id="department"><option>All</option></select></label>
+<label>Works overtime<select id="overtime"><option>All</option><option>Yes</option><option>No</option></select></label>
+</div>
+<div class="tiles" id="tiles" aria-live="polite"></div>
+<div class="grid" id="charts"></div>
+<footer>Percentages are the share of each group that left. Groups under 30 people are marked * because small numbers swing easily. These are patterns, not proof of cause.</footer>
+</main>
+<script type="module">
+import { toEmployees, filterEmployees, rate, groupBy, band, INCOME_BANDS, TENURE_BANDS } from "./stats.js";
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children); return n; };
+const pct = (v) => (v === null ? "n/a" : v.toFixed(1) + "%");
+
+function tile(label, value) { return el("div", { className: "tile" }, el("span", { textContent: label }), el("strong", { textContent: value })); }
+
+function chart(title, groups) {
+  const max = Math.max(...groups.map((g) => g.pct), 1);
+  const body = groups.map((g) => {
+    const bar = el("div", { className: "bar" }); bar.style.width = `${(75 * g.pct) / max}%`;
+    return el("tr", { title: `${g.label}: ${g.leavers} of ${g.employees} left (${pct(g.pct)})` },
+      el("th", { scope: "row", textContent: g.label + (g.employees < 30 ? " *" : "") }),
+      el("td", {}, el("div", { className: "track" }, bar, pct(g.pct))),
+      el("td", { className: "n", textContent: g.employees }));
+  });
+  const head = el("tr", {}, el("th", { textContent: "Group" }), el("th", { textContent: "Left" }), el("th", { textContent: "People" }));
+  head.lastChild.style.textAlign = "right"; head.children[1].style.width = "100%";
+  return el("section", { className: "card" }, el("h2", { textContent: title }), el("table", {}, el("thead", {}, head), el("tbody", {}, ...body)));
+}
+
+function render(all) {
+  const people = filterEmployees(all, { department: $("department").value, overtime: $("overtime").value });
+  const total = rate(people);
+  const income = people.map((e) => e.MonthlyIncome).sort((a, b) => a - b);
+  const mid = income.length >> 1;
+  const median = income.length % 2 ? income[mid] : (income[mid - 1] + income[mid]) / 2;
+  $("tiles").replaceChildren(tile("Employees", total.employees.toLocaleString("en")), tile("Left", total.leavers.toLocaleString("en")),
+    tile("Attrition rate", pct(total.pct)), tile("Median monthly income", Math.round(median).toLocaleString("en")));
+  $("charts").replaceChildren(chart("By job role", groupBy(people, "JobRole")), chart("By overtime", groupBy(people, "OverTime")),
+    chart("By monthly income", band(people, "MonthlyIncome", INCOME_BANDS)), chart("By years at the company", band(people, "YearsAtCompany", TENURE_BANDS)));
+}
+
+try {
+  const response = await fetch("data.json");
+  if (!response.ok) throw new Error(response.status);
+  const all = toEmployees(await response.json());
+  $("department").append(...[...new Set(all.map((e) => e.Department))].sort().map((d) => el("option", { textContent: d })));
+  for (const id of ["department", "overtime"]) $(id).addEventListener("change", () => render(all));
+  render(all);
+} catch { $("tiles").textContent = "The data could not be loaded. Run a local web server as described in the README."; }
+</script>
+</body>
+</html>
